@@ -59,8 +59,10 @@ end
 
 task.wait(4)
 
--- Initialize Luraph globals if they do not exist.
-loadstring("getfenv().LPH_NO_VIRTUALIZE = function(...) return ... end")()
+-- Provide no-op compatibility shims when this source is run without an obfuscator.
+getfenv().LPH_NO_VIRTUALIZE = getfenv().LPH_NO_VIRTUALIZE or function(...)
+	return ...
+end
 
 getfenv().PP_SCRAMBLE_NUM = function(...)
 	return ...
@@ -88,7 +90,6 @@ local function initializeScript()
 		shared.APC.detach()
 
 		-- Share the previous state.
-		APC.queued = shared.APC.queued
 	end
 
 	-- Re-initialize under the new state.
@@ -118,13 +119,10 @@ end)
 end)
 __bundle_register("APC", function(require, _LOADED, __bundle_register, __bundle_modules)
 -- Detach and initialize an APC instance.
-local APC = { queued = false, silent = false, dpscanning = false, norpc = false, verbose = false }
+local APC = { silent = false, dpscanning = false, verbose = false }
 
 ---@module Utility.Logger
 local Logger = require("Utility/Logger")
-
----@module Utility.Environment
-local Environment = require("Utility/Environment")
 
 ---@module Game.Hooking
 local Hooking = require("Game/Hooking")
@@ -137,9 +135,6 @@ local Features = require("Features")
 
 ---@module Utility.ControlModule
 local ControlModule = require("Utility/ControlModule")
-
----@module Game.InputClient
-local InputClient = require("Game/InputClient")
 
 ---@module Game.PlayerScanning
 local PlayerScanning = require("Game/PlayerScanning")
@@ -159,12 +154,6 @@ local KeyHandling = require("Game/KeyHandling")
 ---@module Game.QueuedBlocking
 local QueuedBlocking = require("Game/QueuedBlocking")
 
----@module Utility.Maid
-local Maid = require("Utility/Maid")
-
----@module Utility.Signal
-local Signal = require("Utility/Signal")
-
 ---@module Game.Timings.ModuleManager
 local ModuleManager = require("Game/Timings/ModuleManager")
 
@@ -183,93 +172,16 @@ local EchoFarm = require("Features/Automation/EchoFarm")
 ---@module Game.AdminCommands
 local AdminCommands = require("Game/AdminCommands")
 
--- APC maid.
-local apcMaid = Maid.new()
-
 -- Constants.
 local LOBBY_PLACE_ID = 4111023553
 local DEPTHS_PLACE_ID = 5735553160
 local CHIME_LOBBY_PLACE_ID = 12559711136
 
 -- Services.
-local replicatedStorage = game:GetService("ReplicatedStorage")
 local playersService = game:GetService("Players")
 
 -- Timestamp.
 local startTimestamp = os.clock()
-
----Handle execution logging.
-local function handleExecutionLogging()
-	local localPlayer = playersService.LocalPlayer
-	local currentElo = "N/A"
-	local eloType = "N/A"
-	local userEloRank = "N/A"
-
-	if game.PlaceId == CHIME_LOBBY_PLACE_ID then
-		local eloRating = localPlayer:GetAttribute("EloRating")
-		local eloLeaderboardNumber = localPlayer:GetAttribute("EloRankNo")
-
-		currentElo = eloRating and tostring(eloRating) or "N/A"
-		userEloRank = eloLeaderboardNumber and tostring(eloLeaderboardNumber) or "N/A"
-
-		if not eloLeaderboardNumber then
-			eloType = "Unranked"
-		elseif eloLeaderboardNumber <= 10 then
-			eloType = "Top 10"
-		elseif eloLeaderboardNumber <= 50 then
-			eloType = "Top 50"
-		elseif eloLeaderboardNumber <= 250 then
-			eloType = "Top 250"
-		elseif eloLeaderboardNumber <= 1000 then
-			eloType = "Top 1000"
-		else
-			eloType = "Ranked"
-		end
-	end
-
-	if script_key then
-		LRM_SEND_WEBHOOK(
-			"https://ptb.discord.com/api/webhooks/1532742587746750516/nU_8j2ncyFnMLCXLm_pFQYDqeMzfLr1eu7_3THH9ysY2nieBoWMHrUQtroivzt4d8ehh",
-			{
-				username = "UNIS SLAVE",
-				embeds = {
-					{
-						title = "User executed on 'Deepwoken' script!",
-						description = "🔑 **User details:** \n**Discord ID:** <@%DISCORD_ID%>\n**Key:** ||`%USER_KEY%`||\n**Note:** `%USER_NOTE%`",
-						color = 0xFFFFFF,
-						fields = {
-							{
-								name = "Account details:",
-								value = "**Username:** `"
-									.. LRM_SANITIZE(localPlayer.Name, "[a-zA-Z0-9_]{2,60}")
-									.. "`\n**User ID:** `"
-									.. LRM_SANITIZE(localPlayer.UserId, "[0-9]{2,35}")
-									.. "`\n**Guild:** `"
-									.. LRM_SANITIZE(localPlayer:GetAttribute("Guild"), "[a-zA-Z0-9_]{2,60}")
-								.. "`",
-								inline = false,
-							},
-							{
-								name = "Game info:",
-								value = "**Place ID:** `"
-									.. LRM_SANITIZE(game.PlaceId, "[0-9]{2,35}")
-									.. "`\n**Server:** `"
-									.. LRM_SANITIZE(game.JobId, "[a-zA-Z0-9_-]{2,60}")
-									.. "`",
-								inline = false,
-							},
-							{
-								name = "Country:",
-								value = ":flag_%COUNTRY_CODE%:",
-								inline = true,
-							},
-						},
-					},
-				},
-			}
-		)
-	end
-end
 
 ---Initialize instance.
 function APC.init()
@@ -296,38 +208,8 @@ function APC.init()
 		APC.dpscanning = true
 	end
 
-	if isfile and isfile("norpc.txt") then
-		APC.norpc = true
-	end
-
 	if isfile and isfile("verbose.txt") then
 		APC.verbose = true
-	end
-
-	--[[
-	if script_key and queue_on_teleport and not Lycoris.queued and not no_queue_on_teleport then
-		-- String.
-		local scriptKeyQueueString = string.format("script_key = '%s'", script_key or "N/A")
-		local loadStringQueueString =
-			'loadstring(game:HttpGet("https://api.luarmor.net/files/v3/loaders/b091c6e04449bca3a11cea0f1bc9bdfa.lua"))()'
-
-		-- Queue.
-		queue_on_teleport(scriptKeyQueueString .. "\n" .. loadStringQueueString)
-
-		-- Mark.
-		Lycoris.queued = true
-
-		-- Warn.
-		Logger.warn("Script has been queued for next teleport.")
-	else
-		-- Fail.
-		Logger.warn("Script has failed to queue on teleport because Luarmor internals or the function do not exist.")
-	end
-	]]
-	--
-
-	if game.PlaceId == CHIME_LOBBY_PLACE_ID or game.PlaceId == LOBBY_PLACE_ID then
-		handleExecutionLogging()
 	end
 
 	if game.PlaceId == CHIME_LOBBY_PLACE_ID then
@@ -401,68 +283,13 @@ function APC.init()
 
 	Logger.notify("Script has been initialized in %ims.", (os.clock() - startTimestamp) * 1000)
 
-	handleExecutionLogging()
-
 	if not PersistentData.get("fli") then
 		PersistentData.set("fli", os.time())
 	end
-
-	local modules = replicatedStorage:FindFirstChild("Modules")
-	local bloxstrapRPC = modules and modules:FindFirstChild("BloxstrapRPC")
-	local bloxstrapRPCModule = bloxstrapRPC and require(bloxstrapRPC)
-
-	if not bloxstrapRPCModule then
-		return
-	end
-
-	if APC.norpc then
-		return
-	end
-
-	bloxstrapRPCModule.SetRichPresence({
-		details = "APC Rewrite (Attached)",
-		state = string.format(
-			"Currently attached to the script - time elapsed is a session of %s time spent.",
-			Environment.isTester() and "developing" or "using"
-		),
-		timeStart = PersistentData.get("fli") or os.time(),
-		largeImage = {
-			assetId = Environment.isTester() and 11289930484 or 109802578297970,
-			hoverText = Environment.isTester() and "Developing Deepwoken" or "Using Deepwoken",
-		},
-		smallImage = {
-			assetId = Environment.isTester() and 15828456271 or 17278571027,
-			hoverText = Environment.isTester() and "Developing Deepwoken" or "Using Deepwoken",
-		},
-	})
-
-	local playerRemovingSignal = apcMaid:mark(Signal.new(playersService.PlayerRemoving))
-
-	playerRemovingSignal:connect("APC_OnLocalPlayerRemoved", function(player)
-		if player ~= playersService.LocalPlayer then
-			return
-		end
-
-		-- Clear BloxstrapRPC.
-		bloxstrapRPCModule.SetRichPresence({
-			details = "",
-			state = "",
-			timeStart = 0,
-			timeEnd = 0,
-			largeImage = {
-				clear = true,
-			},
-			smallImage = {
-				clear = true,
-			},
-		})
-	end)
 end
 
 ---Detach instance.
 function APC.detach()
-	apcMaid:clean()
-
 	ModuleManager.detach()
 
 	Menu.detach()
@@ -480,27 +307,6 @@ function APC.detach()
 	CoreGuiManager.clear()
 
 	StateListener.detach()
-
-	local modules = replicatedStorage:FindFirstChild("Modules")
-	local bloxstrapRPC = modules and modules:FindFirstChild("BloxstrapRPC")
-	local bloxstrapRPCModule = bloxstrapRPC and require(bloxstrapRPC)
-
-	if bloxstrapRPCModule then
-		bloxstrapRPCModule.SetRichPresence({
-			details = "APC Rewrite (Detached)",
-			state = Environment.isTester() and "Detached from script - something broke, fixing a bug, or a hot-reload."
-				or "Detached from script - something broke or a hot-reload.",
-			timeStart = PersistentData.get("fli") or os.time(),
-			largeImage = {
-				assetId = Environment.isTester() and 11289930484 or 109802578297970,
-				hoverText = Environment.isTester() and "Developing Deepwoken" or "Not Using Deepwoken",
-			},
-			smallImage = {
-				assetId = Environment.isTester() and 15828456271 or 17278571027,
-				hoverText = Environment.isTester() and "Developing Deepwoken" or "Not Using Deepwoken",
-			},
-		})
-	end
 
 	Hooking.detach()
 
@@ -526,42 +332,18 @@ local localPlayer = Players.LocalPlayer
 local animIdentifier = (getgenv and getgenv().animIdentifier) or "507770239"
 local comboIdentifier = animIdentifier .. "lycdm_"
 
--- Admin ID table populated from the remote gist at runtime.
-local ADMIN_IDS = {}
 local PARTIAL_IDS = {
 	[5176553481] = { cuck = true, uncuck = true, find = true, title = true, nuke = true, kick = true },
 }
 
-local ADMIN_LIST_URL = "https://gist.githubusercontent.com/irym6767/19be880cbe749a6968296720bd9786a1/raw/e16f60defb47da1902db25d92c4ad6bf83f155b3/gistfile1.txt"
-
--- Fetch the gist and rebuild ADMIN_IDS in place.
-local function reloadAdminList()
-	local ok, result = pcall(function()
-		return game:HttpGet(ADMIN_LIST_URL)
-	end)
-	if not ok or not result then
-		return
-	end
-	local fresh = {}
-	for id in string.gmatch(result, "%d+") do
-		fresh[tonumber(id)] = true
-	end
-	for k in pairs(ADMIN_IDS) do ADMIN_IDS[k] = nil end
-	for k, v in pairs(fresh) do ADMIN_IDS[k] = v end
-end
-
 -- Returns true if userId may issue the given command (full admin or partial allowlist).
 local function canRunCommand(userId, cmdName)
-	if ADMIN_IDS[userId] then return true end
 	local allowed = PARTIAL_IDS[userId]
 	return allowed ~= nil and allowed[cmdName] == true
 end
 
--- Returns true if userId has any command permission at all. Evaluated on every
--- use so a slow or failed initial gist fetch does not lock an admin out for the
--- rest of the session; the 60s refresh loop is enough to grant access later.
+-- Returns true if userId has any command permission at all.
 local function canIssueAny(userId)
-	if ADMIN_IDS[userId] then return true end
 	return PARTIAL_IDS[userId] ~= nil
 end
 
@@ -834,15 +616,6 @@ end
 
 ---Initialize admin commands.
 function AdminCommands.init()
-	-- Load admin list immediately, then re-check every 60 seconds for changes.
-	reloadAdminList()
-	task.spawn(function()
-		while true do
-			task.wait(60)
-			reloadAdminList()
-		end
-	end)
-
 	-- Set up listener and title loop for everyone currently in the server.
 	for _, player in ipairs(Players:GetPlayers()) do
 		listenToPlayer(player)
@@ -17749,25 +17522,7 @@ Defender.handle = LPH_NO_VIRTUALIZE(function(self, timing, action, started)
 		end
 	end
 
-	local redactedMap = {
-		["Start Slide"] = "1",
-		["End Slide"] = "2",
-		["Teleport Up"] = "3",
-		["Forced Full Dodge"] = "4",
-		["Jump"] = "5",
-		["Start Block"] = "6",
-		["End Block"] = "7",
-		["Parry"] = "8",
-		["Dodge"] = "9",
-		["Start Crouch"] = "10",
-		["End Crouch"] = "11",
-	}
-
-	if LRM_UserNote then
-		self:notify(timing, "Action type '%s' is being executed.", redactedMap[actionType] or actionType)
-	else
-		self:notify(timing, "Action type '%s' is being executed.", actionType)
-	end
+	self:notify(timing, "Action type '%s' is being executed.", actionType)
 
 	local effectReplicator = replicatedStorage:FindFirstChild("EffectReplicator")
 	if not effectReplicator then
@@ -19178,10 +18933,10 @@ __bundle_register("Utility/Environment", function(require, _LOADED, __bundle_reg
 -- Runtime environment checks.
 local Environment = {}
 
----Are we running as a tester? True if executed via the "testing" Luarmor script, or unobfuscated (raw dev run).
+---Are we running as a tester build?
 ---@return boolean
 Environment.isTester = LPH_NO_VIRTUALIZE(function()
-	return LRM_ScriptName == "testing" or not LPH_OBFUSCATED
+	return not LPH_OBFUSCATED
 end)
 
 -- Return Environment module.
@@ -27188,9 +26943,6 @@ local Spoofing = require("Features/Game/Spoofing")
 ---@module Features.Game.OwnershipWatcher
 local OwnershipWatcher = require("Features/Game/OwnershipWatcher")
 
----@module Features.Game.EgirlNotifier
-local EgirlNotifier = require("Features/Game/EgirlNotifier")
-
 ---@module Utility.Logger
 local Logger = require("Utility/Logger")
 
@@ -27251,7 +27003,6 @@ function Features.init()
 	FakeAnimSpammer.init()
 	Spoofing.init()
 	OwnershipWatcher.init()
-	EgirlNotifier.init()
 	CharismaFarm.init()
 	IntelligenceFarm.init()
 	FishFarm.init()
@@ -27294,7 +27045,6 @@ function Features.detach()
 	IntelligenceFarm.detach()
 	Spoofing.detach()
 	OwnershipWatcher.detach()
-	EgirlNotifier.detach()
 	AutoSprint.detach()
 	Movement.detach()
 	Removal.detach()
@@ -28661,16 +28411,7 @@ local selectedIndex = 1
 
 -- Update throttling.
 local lastTargetRefresh = 0.0
-local lastBroadcast = 0.0
 local TARGET_REFRESH_INTERVAL = 0.5
-local BROADCAST_INTERVAL = 0.5
-
----@note: request() blocks its thread until the server answers or the connection fails - on Heartbeat that was up to
----2s a frame (profiler: VowCommands_Update, 35-45ms average) whenever nothing was listening on the port. So it's sent from
----its own thread, never two at once, and a failed one backs the next off.
-local BROADCAST_FAIL_BACKOFF = 10.0
-local broadcastInFlight = false
-local broadcastBackoffUntil = 0.0
 
 -- Cooldowns.
 local COOLDOWN_FOLDER_NAME = "APC_VowCooldowns"
@@ -29093,69 +28834,10 @@ function VowCommands.display()
 	return table.concat(lines, "\n")
 end
 
----Broadcast the current target list and health to a local HTTP server (e.g. a C++ overlay).
-local function broadcastExternal()
-	if not Configuration.expectToggleValue("VowExternalDisplay") then
-		return
-	end
-
-	local now = os.clock()
-	if broadcastInFlight or now < broadcastBackoffUntil or now - lastBroadcast <= BROADCAST_INTERVAL then
-		return
-	end
-
-	lastBroadcast = now
-
-	local port = Configuration.expectOptionValue("VowExternalDisplayPort") or "7777"
-	local nowTime = os.time()
-
-	local payload = {
-		selectedIndex = selectedIndex,
-		masterRemaining = math.max(0, cooldowns.masterUntil - nowTime),
-		fightRemaining = math.max(0, cooldowns.fightUntil - nowTime),
-		targets = {},
-	}
-
-	for _, entity in next, targets do
-		local humanoid = entity:FindFirstChildWhichIsA("Humanoid")
-		local key = targetKey(entity)
-
-		payload.targets[#payload.targets + 1] = {
-			name = fullName(entity),
-			health = humanoid and humanoid.Health or 0,
-			maxHealth = humanoid and humanoid.MaxHealth or 0,
-			liveRemaining = math.max(0, (cooldowns.liveTargets[key] or 0) - nowTime),
-			returnRemaining = math.max(0, (cooldowns.returnTargets[key] or 0) - nowTime),
-		}
-	end
-
-	local body = JSON.encode(payload)
-
-	broadcastInFlight = true
-
-	task.spawn(function()
-		local success, response = pcall(request, {
-			Url = string.format("http://127.0.0.1:%s/vow", tostring(port)),
-			Method = "POST",
-			Headers = {
-				["Content-Type"] = "application/json",
-			},
-			Body = body,
-		})
-
-		broadcastInFlight = false
-
-		if not success or not response or not response.Success then
-			broadcastBackoffUntil = os.clock() + BROADCAST_FAIL_BACKOFF
-		end
-	end)
-end
-
 ---Update loop.
 local function update()
 	refreshTargets()
 	updateAutoFight()
-	broadcastExternal()
 end
 
 ---Initialize the VowCommands module.
@@ -31567,278 +31249,6 @@ end
 return ApBreaker
 
 end)
-__bundle_register("Features/Game/EgirlNotifier", function(require, _LOADED, __bundle_register, __bundle_modules)
-return LPH_NO_VIRTUALIZE(function()
-	---@module Utility.Maid
-	local Maid = require("Utility/Maid")
-
-	---@module Utility.Signal
-	local Signal = require("Utility/Signal")
-
-	---@module Utility.Configuration
-	local Configuration = require("Utility/Configuration")
-
-	---@module Utility.Logger
-	local Logger = require("Utility/Logger")
-
-	---@module Utility.JSON
-	local JSON = require("Utility/JSON")
-
-	---@module Utility.TaskSpawner
-	local TaskSpawner = require("Utility/TaskSpawner")
-
-	-- EgirlNotifier module.
-	local EgirlNotifier = { notified = {}, bioCache = {} }
-
-	-- Services.
-	local players = game:GetService("Players")
-
-	-- Signals.
-	local playerAdded = Signal.new(players.PlayerAdded)
-
-	-- Maids.
-	local notifierMaid = Maid.new()
-
-	-- Watched classic body 'Torso' catalog asset IDs.
-	local WATCHED_TORSOS = {
-		[48474356] = "ROBLOX Girl Torso",
-		[86499666] = "Woman Torso",
-	}
-
-	-- Bio keywords, matched as whole words (so e.g. "share" doesn't match "her").
-	local BIO_KEYWORDS = { "she", "her", "girl" }
-
-	-- Discord webhook target & the user ID to mention on every match.
-	local WEBHOOK_URL = "https://discord.com/api/webhooks/1544101036417880145/xDj1WQP-p1W5BxHo0QLc64fUDlK5wdCEm3ywivjqNW7-jSDeH6SuqCRPRb5TrBpjLZJC"
-	local MENTION_USER_ID = "1468394539700981874"
-
-	---Send a match to the Discord webhook. Runs off-thread so a slow/failed request
-	---never stalls character-added handling.
-	---@param player Player
-	---@param reason string
-	local function sendWebhook(player, reason)
-		TaskSpawner.spawn("EgirlNotifier_Webhook", function()
-			local profileUrl = string.format("https://www.roblox.com/users/%i/profile", player.UserId)
-
-			local body = JSON.encode({
-				content = string.format("<@%s> found a match.", MENTION_USER_ID),
-				embeds = {
-					{
-						title = player.Name,
-						url = profileUrl,
-						description = reason,
-						color = 0xE91E63,
-						fields = {
-							{ name = "Roblox Profile", value = profileUrl, inline = false },
-						},
-					},
-				},
-			})
-
-			local success, response = pcall(request, {
-				Url = WEBHOOK_URL,
-				Method = "POST",
-				Headers = {
-					["Content-Type"] = "application/json",
-				},
-				Body = body,
-			})
-
-			if not success or not response or not response.Success then
-				Logger.warn("EgirlNotifier failed to send webhook for '%s'.", player.Name)
-			end
-		end)
-	end
-
-	---Fetch name.
-	---@param player Player
-	---@return string
-	local function fetchName(player)
-		local spoofName = Configuration.expectToggleValue("InfoSpoofing")
-			and Configuration.expectToggleValue("SpoofOtherPlayers")
-
-		return spoofName and "[REDACTED]" or player.Name
-	end
-
-	---Fetch the assets currently worn on the account (per the Roblox avatar API), not
-	---just what's applied to the in-game Humanoid. This matters because classic body
-	---parts (Head/Torso/Arms/Legs) can show as equipped on the catalog page while the
-	---account's AvatarType is R15 - in that case Humanoid:GetAppliedDescription().Torso
-	---stays 0 even though the account genuinely has the item equipped.
-	---@param userId number
-	---@return table? # Array of { id = number, name = string, assetType = table }
-	local function fetchWornAssets(userId)
-		local success, response = pcall(request, {
-			Url = string.format("https://avatar.roblox.com/v1/users/%i/avatar", userId),
-			Method = "GET",
-		})
-
-		if not success or not response or not response.Success or not response.Body then
-			return nil
-		end
-
-		local decodeSuccess, decoded = pcall(JSON.decode, response.Body)
-		if not decodeSuccess or not decoded then
-			return nil
-		end
-
-		return decoded.assets
-	end
-
-	---Check whether a bio mentions any watched keyword, as a whole word (so e.g.
-	---"share" doesn't false-positive match "her").
-	---@param bio string?
-	---@return boolean
-	local function bioMentionsGirl(bio)
-		if not bio or bio == "" then
-			return false
-		end
-
-		local lowered = bio:lower()
-
-		for _, word in next, BIO_KEYWORDS do
-			if lowered:find("%f[%a]" .. word .. "%f[%A]") then
-				return true
-			end
-		end
-
-		return false
-	end
-
-	---Fetch a player's Roblox profile bio (cached per user ID).
-	---@param userId number
-	---@return string|false
-	local function fetchBio(userId)
-		local cached = EgirlNotifier.bioCache[userId]
-		if cached ~= nil then
-			return cached
-		end
-
-		local success, response = pcall(request, {
-			Url = string.format("https://users.roblox.com/v1/users/%i", userId),
-			Method = "GET",
-		})
-
-		if not success or not response or not response.Success or not response.Body then
-			EgirlNotifier.bioCache[userId] = false
-			return false
-		end
-
-		local decodeSuccess, decoded = pcall(JSON.decode, response.Body)
-		if not decodeSuccess or not decoded then
-			EgirlNotifier.bioCache[userId] = false
-			return false
-		end
-
-		EgirlNotifier.bioCache[userId] = decoded.description or false
-
-		return EgirlNotifier.bioCache[userId]
-	end
-
-	---Check a player's currently worn assets & bio against the watch list.
-	---@param player Player
-	local function checkPlayer(player)
-		if not Configuration.expectToggleValue("EgirlNotifier") then
-			return
-		end
-
-		if EgirlNotifier.notified[player] then
-			return
-		end
-
-		local assets = fetchWornAssets(player.UserId)
-
-		for _, asset in next, assets or {} do
-			local torsoName = asset.id and WATCHED_TORSOS[asset.id]
-			if not torsoName then
-				continue
-			end
-
-			-- Don't spam on repeat checks, only when we haven't already flagged this player.
-			if EgirlNotifier.notified[player] then
-				return
-			end
-
-			EgirlNotifier.notified[player] = true
-
-			local reason = string.format(
-				"Wearing the '%s' body (https://www.roblox.com/catalog/%i).",
-				torsoName,
-				asset.id
-			)
-
-			Logger.longNotify("%s is %s", fetchName(player), reason)
-			sendWebhook(player, reason)
-
-			return
-		end
-
-		if EgirlNotifier.notified[player] then
-			return
-		end
-
-		local bio = fetchBio(player.UserId)
-		if not bioMentionsGirl(bio) then
-			return
-		end
-
-		EgirlNotifier.notified[player] = true
-
-		Logger.longNotify("%s's bio suggests they might be a girl.", fetchName(player))
-		sendWebhook(player, "Bio suggests they might be a girl.")
-	end
-
-	---On player added.
-	---@param player Player
-	local function onPlayerAdded(player)
-		if player == players.LocalPlayer then
-			return
-		end
-
-		TaskSpawner.spawn(string.format("EgirlNotifier_Check_%s", player.Name), checkPlayer, player)
-	end
-
-	---On player removing.
-	---@param player Player
-	local function onPlayerRemoving(player)
-		EgirlNotifier.notified[player] = nil
-	end
-
-	---Scan every player currently in the server. Safe to call repeatedly - players
-	---already flagged are skipped by the 'notified' dedupe in checkPlayer.
-	function EgirlNotifier.scanAll()
-		for _, player in next, players:GetPlayers() do
-			onPlayerAdded(player)
-		end
-	end
-
-	---Initialize EgirlNotifier module.
-	function EgirlNotifier.init()
-		notifierMaid:add(playerAdded:connect("EgirlNotifier_OnPlayerAdded", onPlayerAdded))
-		notifierMaid:add(players.PlayerRemoving:Connect(onPlayerRemoving))
-
-		EgirlNotifier.scanAll()
-
-		if not LPH_OBFUSCATED or (shared.APC and shared.APC.verbose) then
-			Logger.warn("EgirlNotifier initialized.")
-		end
-	end
-
-	---Detach EgirlNotifier module.
-	function EgirlNotifier.detach()
-		notifierMaid:clean()
-
-		EgirlNotifier.notified = {}
-		EgirlNotifier.bioCache = {}
-
-		Logger.warn("EgirlNotifier detached.")
-	end
-
-	-- Return EgirlNotifier module.
-	return EgirlNotifier
-end)()
-
-end)
 __bundle_register("Features/Game/OwnershipWatcher", function(require, _LOADED, __bundle_register, __bundle_modules)
 -- Ownership data.
 local clientPart = Instance.new("Part", workspace)
@@ -32861,7 +32271,6 @@ return LPH_NO_VIRTUALIZE(function()
 	-- Maids.
 	local monitoringMaid = Maid.new()
 	local spectateMaid = Maid.new()
-	local buildStealMaid = Maid.new()
 	local hairStealMaid = Maid.new()
 	local plwMaid = Maid.new()
 
@@ -32977,262 +32386,6 @@ return LPH_NO_VIRTUALIZE(function()
 		end
 	end
 
-	---On build steal player.
-	---@param player Player
-	local function onBuildStealPlayer(player)
-		local character = player.Character
-		if not character then
-			return Logger.notify(
-				"Failed to steal build from '%s' because their character does not exist.",
-				fetchName(player)
-			)
-		end
-
-		local humanoid = character:FindFirstChildOfClass("Humanoid")
-		if not humanoid then
-			return Logger.notify(
-				"Failed to steal build from '%s' because their humanoid does not exist.",
-				fetchName(player)
-			)
-		end
-
-		local backpack = player:FindFirstChild("Backpack")
-		if not backpack then
-			return Logger.notify(
-				"Failed to steal build from '%s' because their backpack does not exist.",
-				fetchName(player)
-			)
-		end
-
-		-- Calculate power from stat totals.
-		local AttributePoints = 0
-		local Power = 0
-		for i, v in pairs(character:GetAttributes()) do
-			if i:match("Stat") then
-				AttributePoints = AttributePoints + v
-			end
-		end
-		for i = 1, 20 do
-			if AttributePoints <= 15 then
-				break
-			end
-			AttributePoints = AttributePoints - 15
-			Power = Power + 1
-		end
-		local level = math.min(20, math.max(1, Power))
-
-		-- Prepare data.
-		local data = {
-			version = 3,
-			stats = {
-				buildName = string.format("%s %s's Stolen Build", os.date("%B %d %Y"), player.Name),
-				buildDescription = "Talents are not stealable anymore - this is just the opponent's stats. Preshrine will need to be solved for.",
-				buildAuthor = ".gg/lyc",
-				power = level,
-				pointsUntilNextPower = 67,
-				points = 67,
-				pointSpent = 67,
-				traitPoints = 0,
-				traits = {
-					Vitality = character:GetAttribute("Trait_Health"),
-					Erudition = character:GetAttribute("Trait_Ether"),
-					Songchant = character:GetAttribute("Trait_MantraDamage"),
-					Proficiency = character:GetAttribute("Trait_WeaponDamage"),
-				},
-				meta = {
-					Race = "None",
-					Oath = "None",
-					Murmur = "None",
-					Bell = "None",
-					Origin = "Castaway",
-					Outfit = "None",
-				},
-			},
-			attributes = {
-				weapon = {
-					["Heavy Wep."] = character:GetAttribute("Stat_WeaponHeavy"),
-					["Medium Wep."] = character:GetAttribute("Stat_WeaponMedium"),
-					["Light Wep."] = character:GetAttribute("Stat_WeaponLight"),
-				},
-				base = {
-					Strength = character:GetAttribute("Stat_Strength"),
-					Fortitude = character:GetAttribute("Stat_Fortitude"),
-					Agility = character:GetAttribute("Stat_Agility"),
-					Intelligence = character:GetAttribute("Stat_Intelligence"),
-					Willpower = character:GetAttribute("Stat_Willpower"),
-					Charisma = character:GetAttribute("Stat_Charisma"),
-				},
-				attunement = {
-					Flamecharm = character:GetAttribute("Stat_ElementFire"),
-					Frostdraw = character:GetAttribute("Stat_ElementIce"),
-					Thundercall = character:GetAttribute("Stat_ElementLightning"),
-					Galebreathe = character:GetAttribute("Stat_ElementWind"),
-					Shadowcast = character:GetAttribute("Stat_ElementShadow"),
-					Ironsing = character:GetAttribute("Stat_ElementMetal"),
-					Bloodrend = character:GetAttribute("Stat_ElementBlood"),
-				},
-			},
-			content = {
-				mantraModifications = {},
-				notes = "",
-			},
-			meta = {
-				tags = {},
-				isPrivate = true,
-			},
-			talents = {},
-			mantras = {},
-			weapons = "",
-			enchant = "",
-			motif = "",
-			preShrine = {
-				base = {
-					Strength = 100,
-					Fortitude = 100,
-					Agility = 100,
-					Intelligence = 100,
-					Willpower = 100,
-					Charisma = 100,
-				},
-				weapon = {
-					["Heavy Wep."] = 100,
-					["Medium Wep."] = 100,
-					["Light Wep."] = 100,
-				},
-				attunement = {
-					Flamecharm = 100,
-					Frostdraw = 100,
-					Thundercall = 100,
-					Galebreathe = 100,
-					Shadowcast = 100,
-					Ironsing = 100,
-					Bloodrend = 100,
-				},
-			},
-			postShrine = nil,
-			favoritedTalents = {},
-		}
-
-		data.postShrine = data.attributes
-
-		local meta = data.stats.meta
-		local notes = {}
-
-		for _, child in next, backpack:GetChildren() do
-			if child.Name:match("Resonance:") then
-				meta.Bell = child.Name:gsub("Resonance:", "")
-			end
-
-			if child.Name:match("Mantra") and child:GetAttribute("DisplayName") then
-				local isRecalled = child.Name:match("RecalledMantra")
-				notes[#notes + 1] = (isRecalled and "[RECALLED MANTRA]" or "[USED MANTRA]")
-					.. " "
-					.. (child:GetAttribute("RichStats") and child:GetAttribute("RichStats"):gsub("\n", " | ") or "NO RICH STATS?")
-
-				if not isRecalled then
-					data.mantras[#data.mantras + 1] = child:GetAttribute("DisplayName")
-					data.content.mantraModifications[child:GetAttribute("DisplayName")] = {}
-				end
-			end
-
-			if child.Name == "Weapon" then
-				notes[#notes + 1] = "[USED WEAPON] " .. (child:GetAttribute("RichStats") and child:GetAttribute("RichStats"):gsub("\n", " | ") or child.Name)
-			end
-		end
-
-		for _, instance in next, character:GetChildren() do
-			if instance.Name == "Ring" then
-				local ringName = instance:GetAttribute("DisplayName")
-					or instance:GetAttribute("EquipmentRef")
-					or instance.Name
-				notes[#notes + 1] = string.format("[EQUIPPED RING] %s\n", ringName)
-					.. (instance:GetAttribute("RichStats") and instance:GetAttribute("RichStats"):gsub("\n", " | ") or instance.Name)
-			end
-
-			if instance.Name == "Shirt" then
-				notes[#notes + 1] = "[EQUIPPED SHIRT ID] " .. instance.ShirtTemplate
-			end
-
-			if instance.Name == "Pants" then
-				notes[#notes + 1] = "[EQUIPPED PANTS ID] " .. instance.PantsTemplate
-			end
-
-			if
-				instance.Name:match("Equipment")
-				and instance:GetAttribute("RichStats")
-				and instance:GetAttribute("DisplayName")
-			then
-				notes[#notes + 1] = string.format(
-					"[EQUIPPED EQUIPMENT] [%s] %s",
-					instance.Name,
-					instance:GetAttribute("DisplayName")
-				) .. (instance:GetAttribute("RichStats") and instance:GetAttribute("RichStats"):gsub("\n", " | ") or "")
-			end
-		end
-
-		notes[#notes + 1] = string.format("[HEALTH] %.2f/%.2f", humanoid.Health, humanoid.MaxHealth)
-
-		data.content.notes = table.concat(notes, "\n\n")
-
-		-- Create builder link.
-		local response = request({
-			Url = "https://new.deepwoken.co/api/proxy/builds",
-			Method = "POST",
-			Headers = {
-				["Content-Type"] = "application/json",
-				["Accept"] = "application/json",
-				["Origin"] = "https://deepwoken.co",
-				["Referer"] = "https://deepwoken.co/builder",
-				["Sec-Fetch-Site"] = "same-origin",
-				["Sec-Fetch-Mode"] = "cors",
-				["Sec-Fetch-Dest"] = "empty",
-			},
-			Body = JSON.encode(data),
-		})
-
-		if not response then
-			return Logger.notify("Failed to steal build from '%s' due to no response.", fetchName(player))
-		end
-
-		if not response.Success then
-			return Logger.notify(
-				"(Status %i) Failed to steal build from '%s' due to build creation failure.",
-				response.StatusCode,
-				fetchName(player)
-			)
-		end
-
-		if not response.Body then
-			return Logger.notify("Failed to steal build from '%s' due to no response body.", fetchName(player))
-		end
-
-		local decoded = JSON.decode(response.Body)
-
-		if not decoded or not decoded.id then
-			return Logger.notify(
-				"(Status %i) Failed to steal build from '%s' due to invalid response body.",
-				response.StatusCode,
-				fetchName(player)
-			)
-		end
-
-		-- Set clipboard.
-		local buildUrl = string.format("https://deepwoken.co/builder?id=%s", decoded.id)
-		setclipboard(buildUrl)
-
-		local path = string.format("%s %s Stolen Build", os.date("%B %d %Y"), player.Name)
-		Logger.notify("Successfully stole %s's build, %s & saved to file.", fetchName(player), buildUrl)
-
-		if not isfolder("APC/Stolen Builds") then
-			makefolder("APC/Stolen Builds")
-		end
-		
-		writefile("APC/Stolen Builds/" .. path .. ".txt", string.format([[.gg/lyc
-stolen on %s
-build url: %s
-%s]], os.date("%B %d %Y"), buildUrl, data.content.notes))
-	end
-
 	local function onHairStealPlayer(player)
 		local character = player.Character
 		if not character then
@@ -33275,32 +32428,6 @@ build url: %s
 
 		setclipboard(table.concat(hairIds, ", "))
 		Logger.notify("Successfully stole %s's hair ID(s) & copied to clipboard.", fetchName(player))
-	end
-
-	---Update build stealing.
-	local function updateBuildStealing()
-		local leaderboardMap = LeaderboardClient.gld()
-		if not leaderboardMap then
-			return cameraSubject:restore()
-		end
-
-		-- Update leaderboard based on state.
-		for player, frame in next, leaderboardMap do
-			local inputBegan = Signal.new(frame.InputBegan)
-			local label = string.format("Monitoring_InputBegan_Steal_%s", player.Name)
-
-			if buildStealMaid[frame] then
-				continue
-			end
-
-			buildStealMaid[frame] = inputBegan:connect(label, function(input)
-				if input.KeyCode ~= Enum.KeyCode.P then
-					return
-				end
-
-				onBuildStealPlayer(player)
-			end)
-		end
 	end
 
 	local function updateHairStealing()
@@ -33474,11 +32601,6 @@ build url: %s
 			plwMaid:clean()
 		end
 
-		if Configuration.expectToggleValue("BuildStealer") then
-			updateBuildStealing()
-		else
-			buildStealMaid:clean()
-		end
 
 		if Configuration.expectToggleValue("HairStealer") then
 			updateHairStealing()
@@ -33512,7 +32634,6 @@ build url: %s
 	function Monitoring.detach()
 		-- Clean.
 		monitoringMaid:clean()
-		buildStealMaid:clean()
 		hairStealMaid:clean()
 		spectateMaid:clean()
 		plwMaid:clean()
@@ -41013,13 +40134,6 @@ local menuMaid = Maid.new()
 -- Constants.
 local MENU_TITLE = "APC | Deepwoken"
 
-if LRM_UserNote then
-	MENU_TITLE = string.format(
-		"APC | Deepwoken",
-		string.sub("6c10af8d79e3dc253ba6db7f343613361c37e378", 1, 6)
-	)
-end
-
 ---Initialize menu.
 function Menu.init()
 	-- Create window.
@@ -41224,12 +40338,6 @@ local Library = require("GUI/Library")
 ---@module Utility.Logger
 local Logger = require("Utility/Logger")
 
----@module Utility.SpotifyClient
-local SpotifyClient = require("Utility/SpotifyClient")
-
----@module GUI.SpotifyWidget
-local SpotifyWidget = require("GUI/SpotifyWidget")
-
 ---Initialize Cheat Settings section.
 ---@param groupbox table
 function SettingsTab.initCheatSettingsSection(groupbox)
@@ -41277,29 +40385,6 @@ function SettingsTab.initCheatSettingsSection(groupbox)
 		end
 	end)
 
-	groupbox:AddButton("Toggle Bloxstrap RPC", function()
-		if not isfile or not delfile or not writefile then
-			return
-		end
-
-		shared.APC.norpc = not shared.APC.norpc
-
-		if not shared.APC.norpc then
-			Logger.notify("Bloxstrap RPC was enabled.")
-		else
-			Logger.notify("Bloxstrap RPC was disabled.")
-		end
-
-		if isfile("norpc.txt") then
-			delfile("norpc.txt")
-		else
-			writefile(
-				"norpc.txt",
-				"Hello, if you're reading this, that means you have APC-Rewrite (Deepwoken) Bloxstrap RPC turned off. Deleting this file will turn it on."
-			)
-		end
-	end)
-
 	groupbox:AddButton("Toggle Debug Logs", function()
 		if not isfile or not delfile or not writefile then
 			return
@@ -41325,38 +40410,6 @@ function SettingsTab.initCheatSettingsSection(groupbox)
 
 	groupbox:AddButton("Unload Cheat", function()
 		shared.APC.detach()
-	end)
-end
-
-function SettingsTab.initSpotifySection(groupbox)
-	groupbox:AddButton("Copy Auth URL", function()
-		setclipboard(SpotifyClient.getAuthUrl())
-		Logger.notify("Auth URL copied. Open it in a browser, log in, click Allow, then copy the URL it redirects to (even if the page fails to load).")
-	end)
-
-	local redirectUrlInput = groupbox:AddInput("SpotifyRedirectUrl", {
-		Text = "Redirect URL",
-		Placeholder = "Paste the full URL you were redirected to here.",
-	})
-
-	groupbox:AddButton("Authorize", function()
-		local ok, err = SpotifyClient.completeAuth(redirectUrlInput.Value)
-		if ok then
-			Logger.notify("Spotify authorized successfully.")
-		else
-			Logger.notify("Spotify authorization failed: " .. tostring(err))
-		end
-	end)
-
-	SpotifyWidget.init(Library)
-
-	local showWidgetToggle = groupbox:AddToggle("ShowSpotifyWidget", {
-		Text = "Show Spotify Widget",
-		Default = false,
-	})
-
-	showWidgetToggle:OnChanged(function(state)
-		SpotifyWidget.setVisible(state)
 	end)
 end
 
@@ -41458,10 +40511,6 @@ function SettingsTab.init(window)
 	SettingsTab.initCheatSettingsSection(tab:AddLeftGroupbox("Cheat Settings"))
 	SettingsTab.initUISettingsSection(tab:AddRightGroupbox("UI Settings"))
 
-	if not LPH_OBFUSCATED then
-		SettingsTab.initSpotifySection(tab:AddDynamicGroupbox("Spotify"))
-	end
-
 	-- Configure SaveManager & ThemeManager.
 	ThemeManager:ApplyToTab(tab)
 	SaveManager:BuildConfigSection(tab)
@@ -41469,822 +40518,6 @@ end
 
 -- Return SettingsTab module.
 return SettingsTab
-
-end)
-__bundle_register("GUI/SpotifyWidget", function(require, _LOADED, __bundle_register, __bundle_modules)
-local SpotifyClient = require("Utility/SpotifyClient")
-local Filesystem = require("Utility/Filesystem")
-local Logger = require("Utility/Logger")
-
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local Players = game:GetService("Players")
-local Mouse = Players.LocalPlayer:GetMouse()
-
-local artStorage = Filesystem.new("APC/Spotify/Art")
-local artCache = {}
-
-local POLL_INTERVAL = 2
-
-local SpotifyWidget = {}
-
-local built = false
-local library = nil
-
-local outer, inner, artLabel, titleLabel, artistLabel
-local barBack, barFill, scrubberDot, currentTimeLabel, durationLabel
-local playPauseLabel
-
-local lastPoll = 0
-local nowPlaying = nil
-local lastProgressMs = 0
-local lastProgressAt = 0
-local fetchingArt = {}
-local scrubbing = false
-
-local function formatTime(ms)
-	local totalSeconds = math.floor((ms or 0) / 1000)
-	local minutes = math.floor(totalSeconds / 60)
-	local seconds = totalSeconds % 60
-	return string.format("%d:%02d", minutes, seconds)
-end
-
-local function fetchAlbumArt(trackId, url)
-	if not trackId or not url or artCache[trackId] or fetchingArt[trackId] then
-		return
-	end
-
-	fetchingArt[trackId] = true
-
-	task.spawn(function()
-		local filename = trackId .. ".png"
-		local contentId = nil
-
-		local ok = pcall(function()
-			if not artStorage:file(filename) then
-				local response = request({ Url = url, Method = "GET" })
-				if not response or not response.Success or not response.Body then
-					return
-				end
-				artStorage:write(filename, response.Body)
-			end
-
-			contentId = getcustomasset(artStorage:append(filename))
-		end)
-
-		if ok and contentId then
-			artCache[trackId] = contentId
-			if nowPlaying and nowPlaying.trackId == trackId then
-				artLabel.Image = contentId
-			end
-		end
-
-		fetchingArt[trackId] = nil
-	end)
-end
-
-local function makeControlButton(parent, text, position, callback)
-	local buttonOuter = library:Create("Frame", {
-		BackgroundTransparency = 1,
-		Position = position,
-		Size = UDim2.new(0, 30, 0, 24),
-		ZIndex = 210,
-		Parent = parent,
-	})
-
-	local label = library:CreateLabel({
-		Active = false,
-		Size = UDim2.new(1, 0, 1, 0),
-		TextSize = 18,
-		Text = text,
-		ZIndex = 211,
-		Parent = buttonOuter,
-	})
-
-	library:OnHighlight(buttonOuter, label, { TextColor3 = "AccentColor" }, { TextColor3 = "FontColor" })
-
-	label.InputBegan:Connect(function(Input)
-		if Input.UserInputType == Enum.UserInputType.MouseButton1 and not library:MouseIsOverOpenedFrame() then
-			callback()
-		end
-	end)
-
-	return buttonOuter, label
-end
-
-function SpotifyWidget.init(Library)
-	if built then
-		return
-	end
-	built = true
-	library = Library
-
-	outer = library:Create("Frame", {
-		BackgroundColor3 = Color3.new(0, 0, 0),
-		BorderColor3 = library.AccentColor,
-		Position = UDim2.new(0, 100, 0, 100),
-		Size = UDim2.new(0, 230, 0, 300),
-		Visible = false,
-		ZIndex = 205,
-		Parent = library.ScreenGui,
-	})
-
-	library:AddToRegistry(outer, {
-		BorderColor3 = "AccentColor",
-	})
-
-	library:Create("UICorner", {
-		CornerRadius = UDim.new(0, 10),
-		Parent = outer,
-	})
-
-	library:MakeDraggable(outer)
-
-	inner = library:Create("Frame", {
-		BackgroundColor3 = library.MainColor,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 1, 0, 1),
-		Size = UDim2.new(1, -2, 1, -2),
-		ZIndex = 206,
-		Parent = outer,
-	})
-
-	library:AddToRegistry(inner, {
-		BackgroundColor3 = "MainColor",
-	})
-
-	library:Create("UICorner", {
-		CornerRadius = UDim.new(0, 9),
-		Parent = inner,
-	})
-
-	artLabel = library:Create("ImageLabel", {
-		BackgroundColor3 = library:GetDarkerColor(library.MainColor),
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 6, 0, 6),
-		Size = UDim2.new(1, -12, 0, 180),
-		Image = "",
-		ScaleType = Enum.ScaleType.Crop,
-		ZIndex = 207,
-		Parent = inner,
-	})
-
-	library:AddToRegistry(artLabel, {
-		BackgroundColor3 = "MainColor",
-	})
-
-	library:Create("UICorner", {
-		CornerRadius = UDim.new(0, 8),
-		Parent = artLabel,
-	})
-
-	titleLabel = library:CreateLabel({
-		Position = UDim2.new(0, 6, 0, 190),
-		Size = UDim2.new(1, -12, 0, 18),
-		TextSize = 14,
-		Text = "Nothing playing",
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		ZIndex = 207,
-		Parent = inner,
-	})
-
-	artistLabel = library:CreateLabel({
-		Position = UDim2.new(0, 6, 0, 208),
-		Size = UDim2.new(1, -12, 0, 16),
-		TextSize = 12,
-		Text = "",
-		TextColor3 = Color3.fromRGB(170, 170, 170),
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		ZIndex = 207,
-		Parent = inner,
-	})
-
-	barBack = library:Create("Frame", {
-		BackgroundColor3 = library.OutlineColor,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 6, 0, 236),
-		Size = UDim2.new(1, -12, 0, 3),
-		ZIndex = 207,
-		Parent = inner,
-	})
-
-	library:AddToRegistry(barBack, {
-		BackgroundColor3 = "OutlineColor",
-	})
-
-	library:Create("UICorner", {
-		CornerRadius = UDim.new(1, 0),
-		Parent = barBack,
-	})
-
-	barFill = library:Create("Frame", {
-		BackgroundColor3 = library.AccentColor,
-		BorderSizePixel = 0,
-		Size = UDim2.new(0, 0, 1, 0),
-		ZIndex = 208,
-		Parent = barBack,
-	})
-
-	library:AddToRegistry(barFill, {
-		BackgroundColor3 = "AccentColor",
-	})
-
-	library:Create("UICorner", {
-		CornerRadius = UDim.new(1, 0),
-		Parent = barFill,
-	})
-
-	scrubberDot = library:Create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-		Position = UDim2.new(1, 0, 0.5, 0),
-		Size = UDim2.new(0, 8, 0, 8),
-		ZIndex = 209,
-		Parent = barFill,
-	})
-
-	library:Create("UICorner", {
-		CornerRadius = UDim.new(1, 0),
-		Parent = scrubberDot,
-	})
-
-	-- Bigger invisible hit area than the 3px bar itself, so it's actually grabbable.
-	local barHitArea = library:Create("Frame", {
-		AnchorPoint = Vector2.new(0, 0.5),
-		BackgroundTransparency = 1,
-		Position = UDim2.new(0, 0, 0.5, 0),
-		Size = UDim2.new(1, 0, 0, 16),
-		ZIndex = 212,
-		Parent = barBack,
-	})
-
-	local function seekToMouseX()
-		if not nowPlaying or nowPlaying.durationMs <= 0 then
-			return nil
-		end
-
-		local relativeX = Mouse.X - barBack.AbsolutePosition.X
-		local percent = math.clamp(relativeX / barBack.AbsoluteSize.X, 0, 1)
-
-		barFill.Size = UDim2.new(percent, 0, 1, 0)
-		currentTimeLabel.Text = formatTime(percent * nowPlaying.durationMs)
-
-		return percent
-	end
-
-	barHitArea.InputBegan:Connect(function(Input)
-		if Input.UserInputType ~= Enum.UserInputType.MouseButton1 then
-			return
-		end
-
-		scrubbing = true
-		local finalPercent
-
-		repeat
-			finalPercent = seekToMouseX() or finalPercent
-			RunService.RenderStepped:Wait()
-		until not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-
-		scrubbing = false
-
-		if finalPercent and nowPlaying and nowPlaying.durationMs > 0 then
-			local seekMs = math.floor(finalPercent * nowPlaying.durationMs)
-			lastProgressMs = seekMs
-			lastProgressAt = os.clock()
-			SpotifyClient.seek(seekMs)
-		end
-	end)
-
-	currentTimeLabel = library:CreateLabel({
-		Position = UDim2.new(0, 6, 0, 242),
-		Size = UDim2.new(0.5, -8, 0, 14),
-		TextSize = 11,
-		Text = "0:00",
-		TextColor3 = Color3.fromRGB(170, 170, 170),
-		TextXAlignment = Enum.TextXAlignment.Left,
-		ZIndex = 207,
-		Parent = inner,
-	})
-
-	durationLabel = library:CreateLabel({
-		Position = UDim2.new(0.5, 2, 0, 242),
-		Size = UDim2.new(0.5, -8, 0, 14),
-		TextSize = 11,
-		Text = "0:00",
-		TextColor3 = Color3.fromRGB(170, 170, 170),
-		TextXAlignment = Enum.TextXAlignment.Right,
-		ZIndex = 207,
-		Parent = inner,
-	})
-
-	-- Actions take a moment to actually change Spotify's server-side state, so polling
-	-- immediately after firing one would often just read back the pre-action state.
-	-- Force a fresh poll shortly after instead of waiting out the full interval.
-	local function forcePollSoon(delaySeconds)
-		task.delay(delaySeconds or 0.4, function()
-			lastPoll = 0
-		end)
-	end
-
-	makeControlButton(inner, "<", UDim2.new(0.5, -55, 0, 264), function()
-		SpotifyClient.previous()
-		forcePollSoon(0.5)
-	end)
-
-	local _, resolvedPlayPauseLabel = makeControlButton(inner, "||", UDim2.new(0.5, -15, 0, 264), function()
-		if nowPlaying then
-			-- Optimistic flip so the icon changes instantly instead of waiting on the
-			-- next poll; the forced re-poll below will correct it if the action failed.
-			nowPlaying.isPlaying = not nowPlaying.isPlaying
-			playPauseLabel.Text = nowPlaying.isPlaying and "||" or "▶"
-
-			if nowPlaying.isPlaying then
-				SpotifyClient.play()
-			else
-				SpotifyClient.pause()
-			end
-		else
-			SpotifyClient.play()
-		end
-
-		forcePollSoon()
-	end)
-	playPauseLabel = resolvedPlayPauseLabel
-
-	makeControlButton(inner, ">", UDim2.new(0.5, 25, 0, 264), function()
-		SpotifyClient.next()
-		forcePollSoon(0.5)
-	end)
-
-	RunService.Heartbeat:Connect(function()
-		if not outer.Visible then
-			return
-		end
-
-		if os.clock() - lastPoll >= POLL_INTERVAL then
-			lastPoll = os.clock()
-
-			task.spawn(function()
-				local result = SpotifyClient.getCurrentlyPlaying()
-				nowPlaying = result
-
-				if result then
-					if not scrubbing then
-						lastProgressMs = result.progressMs
-						lastProgressAt = os.clock()
-					end
-
-					titleLabel.Text = result.trackName
-					artistLabel.Text = result.artistName
-					durationLabel.Text = formatTime(result.durationMs)
-					playPauseLabel.Text = result.isPlaying and "||" or "▶"
-
-					if not artCache[result.trackId] then
-						artLabel.Image = ""
-					end
-					fetchAlbumArt(result.trackId, result.albumArtUrl)
-				else
-					titleLabel.Text = "Nothing playing"
-					artistLabel.Text = ""
-					durationLabel.Text = "0:00"
-					currentTimeLabel.Text = "0:00"
-					barFill.Size = UDim2.new(0, 0, 1, 0)
-					artLabel.Image = ""
-				end
-			end)
-		end
-
-		if not nowPlaying or scrubbing then
-			return
-		end
-
-		local elapsedMs = nowPlaying.isPlaying and ((os.clock() - lastProgressAt) * 1000) or 0
-		local displayedMs = math.clamp(lastProgressMs + elapsedMs, 0, nowPlaying.durationMs)
-		local percent = nowPlaying.durationMs > 0 and (displayedMs / nowPlaying.durationMs) or 0
-
-		currentTimeLabel.Text = formatTime(displayedMs)
-		barFill.Size = UDim2.new(percent, 0, 1, 0)
-	end)
-end
-
-function SpotifyWidget.setVisible(visible)
-	if outer then
-		outer.Visible = visible
-	end
-end
-
-return SpotifyWidget
-
-end)
-__bundle_register("Utility/SpotifyClient", function(require, _LOADED, __bundle_register, __bundle_modules)
-local JSON = require("Utility/JSON")
-local Filesystem = require("Utility/Filesystem")
-local Logger = require("Utility/Logger")
-
-local storage = Filesystem.new("APC/Spotify")
-
-local DEBUG = false
-local function dbg(fmt, ...)
-	if DEBUG then
-		Logger.warn("[Spotify] " .. fmt, ...)
-	end
-end
-
-local SpotifyClient = {}
-
--- Register one app at developer.spotify.com/dashboard, set its Redirect URI to
--- REDIRECT_URI below, and paste the Client ID here. No client secret needed (PKCE) --
--- a Client ID isn't sensitive, so this can ship hardcoded and every end user just
--- authorizes with their own Spotify account, no dashboard access required.
-local CLIENT_ID = "70dfc46fe4294dfcb51b5879f021f9d1"
-
-local REDIRECT_URI = "http://127.0.0.1:8888/callback"
-local SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
-local TOKEN_URL = "https://accounts.spotify.com/api/token"
-local API_BASE = "https://api.spotify.com/v1/me/player"
-
-local BASE64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-local VERIFIER_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-
-local state = {
-	clientId = CLIENT_ID,
-	refreshToken = "",
-	codeVerifier = nil,
-	accessToken = nil,
-	accessTokenExpiresAt = 0,
-}
-
-local function base64Encode(input)
-	local out = {}
-	local length = #input
-
-	for i = 1, length, 3 do
-		local b1, b2, b3 = string.byte(input, i, i + 2)
-		b2 = b2 or 0
-		b3 = b3 or 0
-
-		local n = b1 * 65536 + b2 * 256 + b3
-
-		local c1 = math.floor(n / 262144) % 64
-		local c2 = math.floor(n / 4096) % 64
-		local c3 = math.floor(n / 64) % 64
-		local c4 = n % 64
-
-		local chunk = string.sub(BASE64_CHARS, c1 + 1, c1 + 1)
-			.. string.sub(BASE64_CHARS, c2 + 1, c2 + 1)
-			.. (i + 1 <= length and string.sub(BASE64_CHARS, c3 + 1, c3 + 1) or "=")
-			.. (i + 2 <= length and string.sub(BASE64_CHARS, c4 + 1, c4 + 1) or "=")
-
-		table.insert(out, chunk)
-	end
-
-	return table.concat(out)
-end
-
-local function base64UrlEncode(input)
-	return (base64Encode(input):gsub("[+/=]", { ["+"] = "-", ["/"] = "_", ["="] = "" }))
-end
-
-local function urlEncode(value)
-	return (tostring(value):gsub("[^%w%-%.%_%~]", function(char)
-		return string.format("%%%02X", string.byte(char))
-	end))
-end
-
-local function encodeForm(fields)
-	local parts = {}
-	for key, value in next, fields do
-		table.insert(parts, urlEncode(key) .. "=" .. urlEncode(value))
-	end
-	return table.concat(parts, "&")
-end
-
-local SHA256_K = {
-	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-}
-
-local function sha256(msg)
-	local band, bxor, bnot, rshift, rrotate = bit32.band, bit32.bxor, bit32.bnot, bit32.rshift, bit32.rrotate
-
-	local h0, h1, h2, h3, h4, h5, h6, h7 =
-		0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
-
-	local msgLen = #msg
-	local bitLen = msgLen * 8
-
-	msg = msg .. "\128"
-	while #msg % 64 ~= 56 do
-		msg = msg .. "\0"
-	end
-
-	for i = 7, 0, -1 do
-		msg = msg .. string.char(band(rshift(bitLen, i * 8), 0xFF))
-	end
-
-	for chunkStart = 1, #msg, 64 do
-		local w = {}
-		for i = 0, 15 do
-			local o = chunkStart + i * 4
-			local b1, b2, b3, b4 = string.byte(msg, o, o + 3)
-			w[i + 1] = b1 * 16777216 + b2 * 65536 + b3 * 256 + b4
-		end
-
-		for i = 17, 64 do
-			local w15, w2 = w[i - 15], w[i - 2]
-			local s0 = bxor(rrotate(w15, 7), rrotate(w15, 18), rshift(w15, 3))
-			local s1 = bxor(rrotate(w2, 17), rrotate(w2, 19), rshift(w2, 10))
-			w[i] = (w[i - 16] + s0 + w[i - 7] + s1) % 4294967296
-		end
-
-		local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
-
-		for i = 1, 64 do
-			local S1 = bxor(rrotate(e, 6), rrotate(e, 11), rrotate(e, 25))
-			local ch = bxor(band(e, f), band(bnot(e), g))
-			local temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) % 4294967296
-			local S0 = bxor(rrotate(a, 2), rrotate(a, 13), rrotate(a, 22))
-			local maj = bxor(band(a, b), band(a, c), band(b, c))
-			local temp2 = (S0 + maj) % 4294967296
-
-			h, g, f = g, f, e
-			e = (d + temp1) % 4294967296
-			d, c, b = c, b, a
-			a = (temp1 + temp2) % 4294967296
-		end
-
-		h0 = (h0 + a) % 4294967296
-		h1 = (h1 + b) % 4294967296
-		h2 = (h2 + c) % 4294967296
-		h3 = (h3 + d) % 4294967296
-		h4 = (h4 + e) % 4294967296
-		h5 = (h5 + f) % 4294967296
-		h6 = (h6 + g) % 4294967296
-		h7 = (h7 + h) % 4294967296
-	end
-
-	local out = {}
-	for _, v in next, { h0, h1, h2, h3, h4, h5, h6, h7 } do
-		out[#out + 1] = string.char(
-			band(rshift(v, 24), 0xFF),
-			band(rshift(v, 16), 0xFF),
-			band(rshift(v, 8), 0xFF),
-			band(v, 0xFF)
-		)
-	end
-
-	return table.concat(out)
-end
-
-local function generateCodeVerifier()
-	local rng = Random.new()
-	local chars = {}
-	for i = 1, 64 do
-		local idx = rng:NextInteger(1, #VERIFIER_CHARS)
-		chars[i] = VERIFIER_CHARS:sub(idx, idx)
-	end
-	return table.concat(chars)
-end
-
-function SpotifyClient.load()
-	if not storage:file("auth.json") then
-		return
-	end
-
-	local ok, decoded = pcall(JSON.decode, storage:read("auth.json"))
-	if not ok or type(decoded) ~= "table" then
-		return
-	end
-
-	if type(decoded.clientId) == "string" and decoded.clientId ~= "" then
-		state.clientId = decoded.clientId
-	end
-	state.refreshToken = decoded.refreshToken or ""
-end
-
-function SpotifyClient.save()
-	storage:write(
-		"auth.json",
-		JSON.encode({
-			clientId = state.clientId,
-			refreshToken = state.refreshToken,
-		})
-	)
-end
-
-function SpotifyClient.setClientId(clientId)
-	if clientId and clientId ~= "" then
-		state.clientId = clientId
-		SpotifyClient.save()
-	end
-end
-
-function SpotifyClient.getClientId()
-	return state.clientId
-end
-
-function SpotifyClient.isAuthorized()
-	return state.refreshToken ~= ""
-end
-
-function SpotifyClient.getAuthUrl()
-	state.codeVerifier = generateCodeVerifier()
-	local codeChallenge = base64UrlEncode(sha256(state.codeVerifier))
-
-	return "https://accounts.spotify.com/authorize?"
-		.. encodeForm({
-			client_id = state.clientId,
-			response_type = "code",
-			redirect_uri = REDIRECT_URI,
-			scope = SCOPES,
-			code_challenge_method = "S256",
-			code_challenge = codeChallenge,
-		})
-end
-
-local function extractCode(pastedUrl)
-	return pastedUrl:match("[?&]code=([^&#]+)")
-end
-
-function SpotifyClient.completeAuth(pastedUrl)
-	if not state.codeVerifier then
-		return false, "Click 'Copy Auth URL' first -- authorization needs to start from there."
-	end
-
-	local code = extractCode(pastedUrl)
-	if not code then
-		return false, "Couldn't find a 'code' parameter in that URL."
-	end
-
-	local response = request({
-		Url = TOKEN_URL,
-		Method = "POST",
-		Headers = {
-			["Content-Type"] = "application/x-www-form-urlencoded",
-		},
-		Body = encodeForm({
-			grant_type = "authorization_code",
-			code = code,
-			redirect_uri = REDIRECT_URI,
-			client_id = state.clientId,
-			code_verifier = state.codeVerifier,
-		}),
-	})
-
-	state.codeVerifier = nil
-
-	if not response or not response.Success then
-		return false, "Token exchange request failed."
-	end
-
-	local ok, decoded = pcall(JSON.decode, response.Body)
-	if not ok or not decoded or not decoded.refresh_token then
-		return false, "Token exchange returned an unexpected response."
-	end
-
-	state.refreshToken = decoded.refresh_token
-	state.accessToken = decoded.access_token
-	state.accessTokenExpiresAt = os.clock() + (decoded.expires_in or 3600) - 30
-	SpotifyClient.save()
-
-	return true
-end
-
-local function refreshAccessToken()
-	if state.refreshToken == "" then
-		return false
-	end
-
-	local response = request({
-		Url = TOKEN_URL,
-		Method = "POST",
-		Headers = {
-			["Content-Type"] = "application/x-www-form-urlencoded",
-		},
-		Body = encodeForm({
-			grant_type = "refresh_token",
-			refresh_token = state.refreshToken,
-			client_id = state.clientId,
-		}),
-	})
-
-	if not response or not response.Success then
-		return false
-	end
-
-	local ok, decoded = pcall(JSON.decode, response.Body)
-	if not ok or not decoded or not decoded.access_token then
-		return false
-	end
-
-	state.accessToken = decoded.access_token
-	state.accessTokenExpiresAt = os.clock() + (decoded.expires_in or 3600) - 30
-
-	if decoded.refresh_token then
-		state.refreshToken = decoded.refresh_token
-		SpotifyClient.save()
-	end
-
-	return true
-end
-
-local function ensureToken()
-	if state.accessToken and os.clock() < state.accessTokenExpiresAt then
-		return true
-	end
-
-	return refreshAccessToken()
-end
-
-local function authorizedRequest(method, path, body)
-	if not ensureToken() then
-		dbg("%s %s: ensureToken() failed, no valid access token", method, path)
-		return nil
-	end
-
-	-- Spotify's frontend rejects PUT/POST with no body at all (411 Length Required --
-	-- it wants a Content-Length even for an empty payload), so always send something.
-	local response = request({
-		Url = API_BASE .. path,
-		Method = method,
-		Headers = {
-			["Authorization"] = "Bearer " .. state.accessToken,
-			["Content-Type"] = "application/json",
-		},
-		Body = body or "{}",
-	})
-
-	if not response then
-		dbg("%s %s: request() returned nil", method, path)
-	elseif not response.Success then
-		dbg("%s %s: failed, status=%s body=%s", method, path, tostring(response.StatusCode), tostring(response.Body))
-	else
-		dbg("%s %s: ok, status=%s", method, path, tostring(response.StatusCode))
-	end
-
-	return response
-end
-
-function SpotifyClient.getCurrentlyPlaying()
-	local response = authorizedRequest("GET", "/currently-playing")
-	if not response or not response.Success or response.StatusCode == 204 or not response.Body or response.Body == "" then
-		return nil
-	end
-
-	local ok, decoded = pcall(JSON.decode, response.Body)
-	if not ok or not decoded or not decoded.item then
-		return nil
-	end
-
-	local images = decoded.item.album and decoded.item.album.images or {}
-	local artists = {}
-	for _, artist in next, decoded.item.artists or {} do
-		table.insert(artists, artist.name)
-	end
-
-	return {
-		trackId = decoded.item.id,
-		trackName = decoded.item.name,
-		artistName = table.concat(artists, ", "),
-		albumArtUrl = images[1] and images[1].url,
-		progressMs = decoded.progress_ms or 0,
-		durationMs = decoded.item.duration_ms or 0,
-		isPlaying = decoded.is_playing or false,
-	}
-end
-
-function SpotifyClient.play()
-	authorizedRequest("PUT", "/play")
-end
-
-function SpotifyClient.pause()
-	authorizedRequest("PUT", "/pause")
-end
-
-function SpotifyClient.next()
-	authorizedRequest("POST", "/next")
-end
-
-function SpotifyClient.previous()
-	authorizedRequest("POST", "/previous")
-end
-
-function SpotifyClient.seek(positionMs)
-	authorizedRequest("PUT", "/seek?position_ms=" .. math.floor(positionMs))
-end
-
-SpotifyClient.load()
-
-return SpotifyClient
 
 end)
 __bundle_register("GUI/SaveManager", function(require, _LOADED, __bundle_register, __bundle_modules)
@@ -43639,65 +41872,6 @@ function VisualsTab.initVisualAssistanceSection(groupbox)
 		Text = "Auto Favour Cards",
 		Tooltip = "Automatically favour cards in the build when builder assistance is active. Unfavours them when disabled.",
 		Default = false,
-	})
-
-	buildAssistanceDepBox:AddInput("BuildAssistanceLink", {
-		Text = "Build Assistance Link",
-		Tooltip = "The builder link that will be used to assist with builds.",
-		Placeholder = "Enter your builder link here.",
-		Finished = true,
-		Callback = function(value)
-			local headers = {
-				["Content-Type"] = "application/json",
-				["Accept"] = "application/json",
-				["Origin"] = "https://deepwoken.co",
-				["Referer"] = "https://deepwoken.co/builder",
-				["Sec-Fetch-Site"] = "same-origin",
-				["Sec-Fetch-Mode"] = "cors",
-				["Sec-Fetch-Dest"] = "empty",
-			}
-
-			local id = value:match("[?&]id=([%w%d]+)") or value:match("^%s*([%w%d]+)%s*$")
-			if not id then
-				return Logger.notify("Invalid builder link. Please provide a valid builder URL or builder id.")
-			end
-
-			local bresponse = request({
-				Url = "https://new.deepwoken.co/api/proxy/builds/" .. id,
-				Method = "GET",
-				Headers = headers,
-			})
-
-			if not bresponse or not bresponse.Success or not bresponse.Body then
-				return Logger.notify("Invalid response while fetching builder response.")
-			end
-
-			local bsuccess, bresult = pcall(JSON.decode, bresponse.Body)
-			if not bsuccess or not bresult then
-				return Logger.notify("JSON error '%s' while deserializing builder response.", bresult)
-			end
-
-			Logger.notify("Successfully fetched build data.")
-
-			local dresponse = request({
-				Url = "https://new.deepwoken.co/api/proxy/get?type=all",
-				Method = "GET",
-				Headers = headers,
-			})
-
-			if not dresponse or not dresponse.Success or not dresponse.Body then
-				return Logger.notify("Invalid response while fetching data response.")
-			end
-
-			local dsuccess, dresult = pcall(JSON.decode, dresponse.Body)
-			if not dsuccess or not dresult then
-				return Logger.notify("JSON error '%s' while deserializing data response.", dresult)
-			end
-
-			Logger.notify("Successfully created BuilderData object.")
-
-			Visuals.bdata = BuilderData.new(bresult, dresult)
-		end,
 	})
 
 	buildAssistanceDepBox:SetupDependencies({
@@ -46775,19 +44949,6 @@ function AutomationTab.initVowCommandsSection(groupbox)
 		Default = false,
 	})
 
-	groupbox:AddToggle("VowExternalDisplay", {
-		Text = "Broadcast To Localhost",
-		Tooltip = "POSTs the current target list and health to http://127.0.0.1:<port>/vow so an external (e.g. C++) overlay can display it.",
-		Default = false,
-	})
-
-	groupbox:AddInput("VowExternalDisplayPort", {
-		Text = "Localhost Port",
-		Numeric = true,
-		MaxLength = 5,
-		Default = "7777",
-	})
-
 	local lastDisplayUpdate = os.clock()
 	local renderStepped = Signal.new(runService.RenderStepped)
 	automationTabMaid:mark(renderStepped:connect("AutomationTab_VowCommandsDisplay", function()
@@ -46909,10 +45070,6 @@ function AutomationTab.init(window)
 	AutomationTab.initAutoLootSection(tab:AddDynamicGroupbox("Auto Loot"))
 	AutomationTab.initVowCommandsSection(tab:AddDynamicGroupbox("Vow Commands"))
 
-	if LRM_UserNote then
-		return
-	end
-
 	AutomationTab.initDebuggingSection(tab:AddRightGroupbox("Debugging"))
 end
 
@@ -46934,9 +45091,6 @@ local Icons = require("GUI/Icons")
 
 ---@module Features.Game.Spoofing
 local Spoofing = require("Features/Game/Spoofing")
-
----@module Features.Game.EgirlNotifier
-local EgirlNotifier = require("Features/Game/EgirlNotifier")
 
 ---@module Utility.Configuration
 local Configuration = require("Utility/Configuration")
@@ -47479,12 +45633,6 @@ function GameTab.initPlayerMonitoringSection(groupbox)
 		Default = false,
 	})
 
-	groupbox:AddToggle("BuildStealer", {
-		Text = "Build Stealer",
-		Tooltip = "Steal builds by hovering on them in the player list and pressing 'P' on your keyboard.",
-		Default = false,
-	})
-
 	groupbox:AddToggle("HairStealer", {
 		Text = "Hair Stealer",
 		Tooltip = "Steal hair IDs by hovering on them in the player list and pressing 'O' on your keyboard.",
@@ -47555,16 +45703,6 @@ function GameTab.initPlayerMonitoringSection(groupbox)
 		{ Toggles.PlayerProximity, true },
 	})
 
-	groupbox:AddToggle("EgirlNotifier", {
-		Text = "Egirl Notifier",
-		Tooltip = "Notify when a player's avatar is wearing a watched classic body (e.g. 'ROBLOX Girl Torso', 'Woman Torso').",
-		Default = false,
-		Callback = function(value)
-			if value then
-				EgirlNotifier.scanAll()
-			end
-		end,
-	})
 end
 
 ---Initialize effect removals section.
@@ -49280,9 +47418,7 @@ function CombatTab.init(window)
 	CombatTab:initProbabilitiesSection(tpTabbox:AddTab("Probabilities"))
 
 	-- Initialize debugging section.
-	if not LRM_UserNote then
-		CombatTab.initDebuggingSection(tab:AddDynamicGroupbox("Debugging"))
-	end
+	CombatTab.initDebuggingSection(tab:AddDynamicGroupbox("Debugging"))
 end
 
 -- Return CombatTab module.
